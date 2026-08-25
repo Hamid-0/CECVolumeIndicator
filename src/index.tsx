@@ -104,10 +104,9 @@ function Content() {
   const [muted, setMuted] = useState(false);
 
   useEffect(() => {
-    const listener = addEventListener<[volume: number, muted: boolean]>(
+      const listener = addEventListener<[volume: number, muted: boolean]>(
       "cec_volume_update",
       (volume, muted) => {
-        console.log("CEC volume update:", volume, muted);
         setVolume(volume);
         setMuted(muted);
       }
@@ -147,7 +146,6 @@ export default definePlugin(() => {
   const volumeListener = addEventListener<[volume: number, muted: boolean]>(
     "cec_volume_update",
     (volume, muted) => {
-      console.log("CEC volume update (global):", volume, muted);
       latestVolume = volume;
       latestMuted = muted;
       onUpdate?.();
@@ -160,7 +158,6 @@ export default definePlugin(() => {
     content: <Content />,
     icon: <FaVolumeUp />,
     onDismount() {
-      console.log("CEC Volume OSD unloading");
       removeEventListener("cec_volume_update", volumeListener);
       routerHook.removeGlobalComponent("CECVolumeOSD");
     },
