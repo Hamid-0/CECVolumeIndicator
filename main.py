@@ -21,6 +21,9 @@ class Plugin:
         self.monitor_proc = None
         self.last_volume = None
         self.last_muted = None
+        self._staged_volume = None
+        self._staged_muted = None
+        self._has_staged_update = False
         decky.logger.info("Starting CEC Volume OSD plugin")
         self.monitor_task = asyncio.create_task(self._start_monitor())
 
@@ -37,12 +40,17 @@ class Plugin:
             asyncio.create_task(self._log_stderr())
 
             in_audio_report = False
+            in_user_control = False
             block: list[str] = []
 
             async for raw_line in self.monitor_proc.stdout:
                 line = raw_line.decode(errors="ignore").rstrip()
+                decky.logger.info(line)
 
+               
                 if "REPORT_AUDIO_STATUS" in line:
+                    if in_audio_report:
+                        self._parse_audio_block(block)
                     in_audio_report = True
                     block = [line]
                     continue
@@ -54,6 +62,25 @@ class Plugin:
                     self._parse_audio_block(block)
                     in_audio_report = False
                     block = []
+
+                if "USER_CONTROL_PRESSED" in line:
+                    in_user_control = True
+                    continue
+
+                if in_user_control:
+                    asyncio.get_event_loop().create_task(
+                        self._emit_pending()
+                    )
+                    in_user_control = False
+
+                if "POLL" in line and self._has_staged_update:
+                    self._has_staged_update = False
+                    asyncio.get_event_loop().create_task(
+                        self._emit_volume(
+                            self._staged_volume, self._staged_muted
+                        )
+                    )
+                    continue
 
         except asyncio.CancelledError:
             raise
@@ -73,7 +100,7 @@ class Plugin:
             pass
 
     def _parse_audio_block(self, lines: list[str]):
-        """Parse a REPORT_AUDIO_STATUS block from cec-ctl -M output."""
+        """Parse REPORT_AUDIO_STATUS and stage values for emission on POLL."""
         volume = None
         muted = False
 
@@ -87,16 +114,26 @@ class Plugin:
                 muted = (mute_match.group(1) == "on")
 
         if volume is not None:
-            if volume != self.last_volume or muted != self.last_muted:
-                self.last_volume = volume
-                self.last_muted = muted
-                decky.logger.info(f"Volume={volume} muted={muted}")
-                try:
-                    asyncio.get_event_loop().create_task(
-                        decky.emit("cec_volume_update", volume, muted)
-                    )
-                except Exception as e:
-                    decky.logger.error(f"Failed to emit event: {e}")
+            self._staged_volume = volumex``
+            self._staged_muted = muted
+            self._has_staged_update = True
+            decky.logger.info(
+                f"Staged volume={volume} muted={muted} (waiting for POLL)"
+            )
+
+    async def _emit_pending(self):
+        """Emit immediately when USER_CONTROL_PRESSED (volume) is seen."""
+        try:
+            await decky.emit("cec_volume_pending")
+        except Exception as e:
+            decky.logger.error(f"Failed to emit pending event: {e}")
+
+    async def _emit_volume(self, volume: int, muted: bool):
+        """Emit volume update to frontend."""
+        try:
+            await decky.emit("cec_volume_update", volume, muted)
+        except Exception as e:
+            decky.logger.error(f"Failed to emit event: {e}")
 
     async def get_current_volume(self):
         """Frontend-callable: one-shot query for immediate volume status."""
