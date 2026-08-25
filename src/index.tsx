@@ -17,32 +17,39 @@ import {
   definePlugin,
   routerHook,
 } from "@decky/api"
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef } from "react";
 import { FaVolumeUp } from "react-icons/fa";
 
 const getCurrentVolume = callable<[], boolean>("get_current_volume");
 
-let latestVolume: number | null = null;
-let latestMuted = false;
-let onUpdate: (() => void) | null = null;
+const volumeBus = new EventTarget();
+
+interface VolumeDetail {
+  volume: number;
+  muted: boolean;
+}
 
 function VolumeOverlay() {
-  const [, forceUpdate] = useState(0);
   const [volume, setVolume] = useState<number | null>(null);
   const [muted, setMuted] = useState(false);
   const [visible, setVisible] = useState(false);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    onUpdate = () => {
-      setVolume(latestVolume);
-      setMuted(latestMuted);
+    const handler = (e: Event) => {
+      const { volume, muted } = (e as CustomEvent<VolumeDetail>).detail;
+      setVolume(volume);
+      setMuted(muted);
       setVisible(true);
 
       if (hideTimer.current) clearTimeout(hideTimer.current);
       hideTimer.current = setTimeout(() => setVisible(false), 1200);
     };
-    return () => { onUpdate = null; };
+    volumeBus.addEventListener("update", handler);
+    return () => {
+      volumeBus.removeEventListener("update", handler);
+      if (hideTimer.current) clearTimeout(hideTimer.current);
+    };
   }, []);
 
   if (!visible && volume === null) return null;
@@ -104,7 +111,7 @@ function Content() {
   const [muted, setMuted] = useState(false);
 
   useEffect(() => {
-      const listener = addEventListener<[volume: number, muted: boolean]>(
+    const listener = addEventListener<[volume: number, muted: boolean]>(
       "cec_volume_update",
       (volume, muted) => {
         setVolume(volume);
@@ -139,16 +146,14 @@ function Content() {
 }
 
 export default definePlugin(() => {
-  console.log("CEC Volume OSD plugin initialized");
-
   routerHook.addGlobalComponent("CECVolumeOSD", VolumeOverlay);
 
   const volumeListener = addEventListener<[volume: number, muted: boolean]>(
     "cec_volume_update",
     (volume, muted) => {
-      latestVolume = volume;
-      latestMuted = muted;
-      onUpdate?.();
+      volumeBus.dispatchEvent(
+        new CustomEvent("update", { detail: { volume, muted } })
+      );
     }
   );
 
