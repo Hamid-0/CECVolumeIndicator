@@ -1,0 +1,11 @@
+{
+  "name": "CEC Volume OSD",
+  "author": "deck",
+  "flags": ["root"],
+  "api_version": 1,
+  "publish": {
+    "tags": ["audio", "cec", "hdmi", "volume"],
+    "description": "Shows a floating volume OSD driven by HDMI-CEC audio status from your speaker/AVR.",
+    "image": ""
+  }
+}
