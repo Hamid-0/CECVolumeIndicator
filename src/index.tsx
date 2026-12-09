@@ -3,6 +3,10 @@
  *
  * Shows a floating volume bar when volume changes are detected via HDMI-CEC.
  * Uses routerHook.addGlobalComponent() to render inside Steam's React tree.
+ *
+ * Two-phase display:
+ *   1. cec_volume_pending  -> glowing icon (REPORT_AUDIO_STATUS seen on bus)
+ *   2. cec_volume_update   -> actual volume (block fully parsed)
  */
 import {
   ButtonItem,
@@ -17,32 +21,63 @@ import {
   definePlugin,
   routerHook,
 } from "@decky/api"
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef } from "react";
 import { FaVolumeUp } from "react-icons/fa";
 
 const getCurrentVolume = callable<[], boolean>("get_current_volume");
 
-let latestVolume: number | null = null;
-let latestMuted = false;
-let onUpdate: (() => void) | null = null;
+const volumeBus = new EventTarget();
+
+interface VolumeDetail {
+  volume: number;
+  muted: boolean;
+}
+
+const GLOW_KEYFRAMES = `
+@keyframes cec-glow {
+  0%, 100% { filter: drop-shadow(0 0 3px rgba(100,180,255,0.3)); opacity: 0.7; }
+  50%      { filter: drop-shadow(0 0 14px rgba(100,180,255,1));   opacity: 1;   }
+}
+`;
 
 function VolumeOverlay() {
-  const [, forceUpdate] = useState(0);
   const [volume, setVolume] = useState<number | null>(null);
   const [muted, setMuted] = useState(false);
   const [visible, setVisible] = useState(false);
+  const [pending, setPending] = useState(false);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // inject keyframes once
   useEffect(() => {
-    onUpdate = () => {
-      setVolume(latestVolume);
-      setMuted(latestMuted);
-      setVisible(true);
+    const s = document.createElement("style");
+    s.textContent = GLOW_KEYFRAMES;
+    document.head.appendChild(s);
+    return () => { document.head.removeChild(s); };
+  }, []);
 
+  // listen for pending (glow) and update (confirm)
+  useEffect(() => {
+    const onPending = () => {
+      setPending(true);
+      setVisible(true);
+      if (hideTimer.current) clearTimeout(hideTimer.current);
+    };
+    const onUpdate = (e: Event) => {
+      const { volume, muted } = (e as CustomEvent<VolumeDetail>).detail;
+      setVolume(volume);
+      setMuted(muted);
+      setPending(false);
+      setVisible(true);
       if (hideTimer.current) clearTimeout(hideTimer.current);
       hideTimer.current = setTimeout(() => setVisible(false), 1200);
     };
-    return () => { onUpdate = null; };
+    volumeBus.addEventListener("pending", onPending);
+    volumeBus.addEventListener("update", onUpdate);
+    return () => {
+      volumeBus.removeEventListener("pending", onPending);
+      volumeBus.removeEventListener("update", onUpdate);
+      if (hideTimer.current) clearTimeout(hideTimer.current);
+    };
   }, []);
 
   if (!visible && volume === null) return null;
@@ -72,13 +107,29 @@ function VolumeOverlay() {
       minWidth: "200px",
     } as React.CSSProperties}>
       <div style={{
-        color: "#fff",
-        fontSize: "14px",
-        fontWeight: 500,
-        letterSpacing: "0.3px",
-        textAlign: "center",
+        display: "flex",
+        alignItems: "center",
+        gap: "8px",
       }}>
-        {muted ? "Muted" : `Volume  ${volume}%`}
+        <FaVolumeUp
+          size={16}
+          color="#fff"
+          style={{
+            animation: pending
+              ? "cec-glow 0.7s ease-in-out infinite"
+              : "none",
+          }}
+        />
+        <span style={{
+          color: "#fff",
+          fontSize: "14px",
+          fontWeight: 500,
+          letterSpacing: "0.3px",
+        }}>
+          {muted ? "Muted" : pending && volume === null
+            ? "Adjusting..."
+            : `Volume  ${volume}%`}
+        </span>
       </div>
       <div style={{
         width: "180px",
@@ -91,8 +142,8 @@ function VolumeOverlay() {
           height: "100%",
           width: `${pct}%`,
           borderRadius: "3px",
-          background: "#fff",
-          transition: "width 0.1s ease-out",
+          background: pending ? "rgba(100,180,255,0.85)" : "#fff",
+          transition: "width 0.1s ease-out, background 0.2s ease",
         }} />
       </div>
     </div>
@@ -104,7 +155,7 @@ function Content() {
   const [muted, setMuted] = useState(false);
 
   useEffect(() => {
-      const listener = addEventListener<[volume: number, muted: boolean]>(
+    const listener = addEventListener<[volume: number, muted: boolean]>(
       "cec_volume_update",
       (volume, muted) => {
         setVolume(volume);
@@ -139,16 +190,21 @@ function Content() {
 }
 
 export default definePlugin(() => {
-  console.log("CEC Volume OSD plugin initialized");
-
   routerHook.addGlobalComponent("CECVolumeOSD", VolumeOverlay);
 
   const volumeListener = addEventListener<[volume: number, muted: boolean]>(
     "cec_volume_update",
     (volume, muted) => {
-      latestVolume = volume;
-      latestMuted = muted;
-      onUpdate?.();
+      volumeBus.dispatchEvent(
+        new CustomEvent("update", { detail: { volume, muted } })
+      );
+    }
+  );
+
+  const pendingListener = addEventListener(
+    "cec_volume_pending",
+    () => {
+      volumeBus.dispatchEvent(new CustomEvent("pending"));
     }
   );
 
@@ -159,6 +215,7 @@ export default definePlugin(() => {
     icon: <FaVolumeUp />,
     onDismount() {
       removeEventListener("cec_volume_update", volumeListener);
+      removeEventListener("cec_volume_pending", pendingListener);
       routerHook.removeGlobalComponent("CECVolumeOSD");
     },
   };
